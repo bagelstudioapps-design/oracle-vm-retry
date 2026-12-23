@@ -31,36 +31,49 @@ def public_ip(inst_id):
         time.sleep(10)
     return "(not assigned yet - check console)"
 
-existing = live_instances()
-if existing:
-    i = existing[0]
-    print("instance already exists -> done")
-    tg(f"ℹ️ Oracle VM already exists ({i.display_name}, {i.lifecycle_state}). Retry stopped.\nIP: {public_ip(i.id)}")
-    sys.exit(10)
+def one_round():
+    """Return 10 if done (VM exists/created or fatal error), else 0."""
+    existing = live_instances()
+    if existing:
+        i = existing[0]
+        print("instance already exists -> done")
+        tg(f"ℹ️ Oracle VM already exists ({i.display_name}, {i.lifecycle_state}). Retry stopped.\nIP: {public_ip(i.id)}")
+        return 10
 
-ssh_key = E["SSH_PUBKEY"]
-for ocpus, mem in ((4, 24), (2, 12), (1, 6)):
-    details = oci.core.models.LaunchInstanceDetails(
-        compartment_id=T, availability_domain=E["OCI_AD"], display_name="oracle-vm",
-        shape="VM.Standard.A1.Flex",
-        shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(ocpus=ocpus, memory_in_gbs=mem),
-        source_details=oci.core.models.InstanceSourceViaImageDetails(image_id=E["OCI_IMAGE"], boot_volume_size_in_gbs=200),
-        create_vnic_details=oci.core.models.CreateVnicDetails(subnet_id=E["OCI_SUBNET"], assign_public_ip=True),
-        metadata={"ssh_authorized_keys": ssh_key})
+    ssh_key = E["SSH_PUBKEY"]
+    for ocpus, mem in ((4, 24), (2, 12), (1, 6)):
+        details = oci.core.models.LaunchInstanceDetails(
+            compartment_id=T, availability_domain=E["OCI_AD"], display_name="oracle-vm",
+            shape="VM.Standard.A1.Flex",
+            shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(ocpus=ocpus, memory_in_gbs=mem),
+            source_details=oci.core.models.InstanceSourceViaImageDetails(image_id=E["OCI_IMAGE"], boot_volume_size_in_gbs=200),
+            create_vnic_details=oci.core.models.CreateVnicDetails(subnet_id=E["OCI_SUBNET"], assign_public_ip=True),
+            metadata={"ssh_authorized_keys": ssh_key})
+        try:
+            inst = compute.launch_instance(details).data
+        except oci.exceptions.ServiceError as ex:
+            transient = ex.status in (429, 500, 502, 503, 504) or "capacity" in (ex.message or "").lower()
+            print(f"{ocpus}/{mem}: {ex.status} {ex.code} {ex.message}")
+            if not transient:
+                tg(f"⚠️ Oracle retry stopped on an unexpected error: {ex.status} {ex.code} {ex.message}")
+                return 10
+            time.sleep(15)
+            continue
+        except Exception as ex:  # network blips -> try again next run
+            print(f"{ocpus}/{mem}: {type(ex).__name__}")
+            return 0
+        print(f"SUCCESS {ocpus}/{mem}")
+        tg(f"✅ Oracle VM created! {ocpus} OCPU / {mem} GB, 200 GB disk.\nPublic IP: {public_ip(inst.id)}\nLogin: ssh ubuntu@<IP> (key ~/oracle-vm/oracle_vm_ed25519)")
+        return 10
+    print(time.strftime("%H:%M"), "no capacity this round")
+    return 0
+
+deadline = time.time() + float(E.get("LOOP_MINUTES", "0")) * 60
+while True:
     try:
-        inst = compute.launch_instance(details).data
-    except oci.exceptions.ServiceError as ex:
-        transient = ex.status in (429, 500, 502, 503, 504) or "capacity" in (ex.message or "").lower()
-        print(f"{ocpus}/{mem}: {ex.status} {ex.code} {ex.message}")
-        if not transient:
-            tg(f"⚠️ Oracle retry stopped on an unexpected error: {ex.status} {ex.code} {ex.message}")
-            sys.exit(10)
-        time.sleep(15)
-        continue
-    except Exception as ex:  # network blips -> try again next run
-        print(f"{ocpus}/{mem}: {type(ex).__name__}")
-        sys.exit(0)
-    print(f"SUCCESS {ocpus}/{mem}")
-    tg(f"✅ Oracle VM created! {ocpus} OCPU / {mem} GB, 200 GB disk.\nPublic IP: {public_ip(inst.id)}\nLogin: ssh ubuntu@<IP> (key ~/oracle-vm/oracle_vm_ed25519)")
-    sys.exit(10)
-print("no capacity this round")
+        rc = one_round()
+    except Exception as ex:  # any API/network blip -> next round
+        print("round error:", type(ex).__name__); rc = 0
+    if rc == 10 or time.time() + 150 > deadline:
+        sys.exit(rc)
+    time.sleep(120)
