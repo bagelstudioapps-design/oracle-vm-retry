@@ -34,7 +34,7 @@ jobs:
           LOOP_MINUTES: "340"
         run: |
           set +e
-          python retry.py; rc=$?
+          python -u retry.py; rc=$?
           if [ $rc -eq 10 ]; then
             echo "done -> disabling this workflow"
             gh workflow disable oracle-a1-retry --repo "$GITHUB_REPOSITORY"
