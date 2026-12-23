@@ -41,7 +41,7 @@ def one_round():
         return 10
 
     ssh_key = E["SSH_PUBKEY"]
-    for ocpus, mem in ((4, 24), (2, 12), (1, 6)):
+    for ocpus, mem in ((2, 12), (1, 6)):  # Always Free A1 = 2 OCPU / 12 GB total since 2026-06-15
         details = oci.core.models.LaunchInstanceDetails(
             compartment_id=T, availability_domain=E["OCI_AD"], display_name="oracle-vm",
             shape="VM.Standard.A1.Flex",
