@@ -31,6 +31,8 @@ def public_ip(inst_id):
         time.sleep(10)
     return "(not assigned yet - check console)"
 
+ROUND = 0
+
 def one_round():
     """Return 10 if done (VM exists/created or fatal error), else 0."""
     existing = live_instances()
@@ -41,7 +43,11 @@ def one_round():
         return 10
 
     ssh_key = E["SSH_PUBKEY"]
-    for ocpus, mem in ((2, 12), (1, 6)):  # Always Free A1 = 2 OCPU / 12 GB total since 2026-06-15
+    # Always Free A1 = 2 OCPU / 12 GB total since 2026-06-15. One size per round, alternating,
+    # because a 2nd launch 15 s after the 1st always got 429 TooManyRequests.
+    global ROUND
+    ROUND += 1
+    for ocpus, mem in (((2, 12),) if ROUND % 2 else ((1, 6),)):
         details = oci.core.models.LaunchInstanceDetails(
             compartment_id=T, availability_domain=E["OCI_AD"], display_name="oracle-vm",
             shape="VM.Standard.A1.Flex",
